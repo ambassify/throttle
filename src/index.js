@@ -185,8 +185,13 @@ function throttle(func, options = {}) {
 
         const cacheItem = cache.get(key);
 
-        if (cacheItem.stale)
+        if (cacheItem.stale) {
+            // Count maxAge from lookup start, so an unanswered lookup expires
+            if (cacheItem.initialized === false)
+                cacheItem.maxAge(cacheItem.maxAge());
+
             return execute(func, args, { cacheItem, onError });
+        }
 
         if (!cacheItem.initialized)
             return cacheItem.pending;

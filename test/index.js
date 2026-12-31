@@ -467,4 +467,88 @@ describe('#throttle', function() {
         sinon.assert.calledWith(constructor, sinon.match({ maxSize: 3 }));
         sinon.assert.calledOnce(get);
     });
+
+    it('Should start a new lookup when the first one is unanswered after maxAge', async function() {
+        const clock = sandbox.useFakeTimers({ now: 10000 });
+        const target = sandbox.stub();
+        target.onFirstCall().returns(new Promise(() => {}));
+        target.onSecondCall().resolves('second');
+        const throttled = throttle(target, { maxAge: 1000 });
+
+        const first = throttled(1);
+        clock.tick(990);
+        assert.strictEqual(throttled(1), first);
+        assert.equal(target.callCount, 1);
+
+        clock.tick(11);
+        const second = throttled(1);
+        assert.equal(target.callCount, 2);
+        assert.equal(await second, 'second');
+    });
+
+    it('Should give a retry after a failed first lookup its own maxAge', async function() {
+        const clock = sandbox.useFakeTimers({ now: 10000 });
+        const target = sandbox.stub().returns(new Promise(() => {}));
+        target.onFirstCall().rejects(new Error('should throw'));
+        const throttled = throttle(target, { maxAge: 1000 });
+
+        await assert.rejects(throttled(1));
+        clock.tick(900);
+        throttled(1);
+        clock.tick(900);
+        throttled(1);
+        assert.equal(target.callCount, 2);
+
+        clock.tick(101);
+        throttled(1);
+        assert.equal(target.callCount, 3);
+    });
+
+    [ 'success', 'error' ].forEach(function(outcome) {
+        it(`Should keep the newer entry after a late ${outcome}`, async function() {
+            const clock = sandbox.useFakeTimers({ now: 10000 });
+            const late = new Error('late');
+            const target = sandbox.stub().resolves('third');
+            target.onFirstCall().callsFake(() => new Promise((resolve, reject) => {
+                clock.setTimeout(() => outcome === 'error' ? reject(late) : resolve('old'), 1100);
+            }));
+            target.onSecondCall().callsFake(() => new Promise(resolve => {
+                clock.setTimeout(() => resolve('new'), 600);
+            }));
+            const throttled = throttle(target, { maxAge: 1000, onError: 'clear' });
+
+            const first = throttled(1).then(value => value, err => err);
+            await clock.tickAsync(1000);
+            throttled(1);
+            assert.equal(target.callCount, 2);
+
+            await clock.tickAsync(1200);
+            assert.strictEqual(await first, outcome === 'error' ? late : 'old');
+            assert.equal(await throttled(1), 'new');
+            assert.equal(target.callCount, 2);
+
+            await clock.tickAsync(401);
+            assert.equal(await throttled(1), 'third');
+            assert.equal(target.callCount, 3);
+        });
+    });
+
+    it('Should look a key up at most once per maxAge during and after a slow spell', async function() {
+        const clock = sandbox.useFakeTimers({ now: 10000 });
+        const starts = [];
+        const throttled = throttle(() => {
+            const elapsed = Date.now() - 10000;
+            starts.push(elapsed);
+            return new Promise(resolve => clock.setTimeout(resolve, elapsed < 5000 ? 2550 : 10));
+        }, { maxAge: 1000 });
+
+        for (let elapsed = 0; elapsed < 35000; elapsed += 100) {
+            throttled(1);
+            await clock.tickAsync(100);
+        }
+
+        assert.equal(starts.filter(start => start < 5000).length, 5);
+        const recent = starts.filter(start => start >= 15000).length;
+        assert.ok(recent <= 20, `${recent} lookups in the last 20 s`);
+    });
 });
