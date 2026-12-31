@@ -127,8 +127,14 @@ class CacheItem {
     clear() {
         this.#clearTimeout();
 
-        if (!weak.isDead(this.#weakCache))
-            weak.get(this.#weakCache).delete(this.key);
+        if (weak.isDead(this.#weakCache))
+            return;
+
+        const cache = weak.get(this.#weakCache);
+
+        // A newer item may be stored under the same key by now
+        if (cache.get(this.key) === this)
+            cache.delete(this.key);
     }
 
     /**
